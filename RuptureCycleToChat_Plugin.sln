@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.3.11520.95 d18.3
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "RuptureCycleToChat_Plugin", "RuptureCycleToChat_Plugin.vcxproj", "{3E7455F7-6D70-4E99-9B16-73B6C17E0C21}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Server Debug|x64 = Server Debug|x64
+		Server Release|x64 = Server Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{3E7455F7-6D70-4E99-9B16-73B6C17E0C21}.Server Debug|x64.ActiveCfg = Server Debug|x64
+		{3E7455F7-6D70-4E99-9B16-73B6C17E0C21}.Server Debug|x64.Build.0 = Server Debug|x64
+		{3E7455F7-6D70-4E99-9B16-73B6C17E0C21}.Server Release|x64.ActiveCfg = Server Release|x64
+		{3E7455F7-6D70-4E99-9B16-73B6C17E0C21}.Server Release|x64.Build.0 = Server Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {4D1D0883-C4B1-45A8-A717-86D03AD2490B}
+	EndGlobalSection
+EndGlobal
