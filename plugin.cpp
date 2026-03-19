@@ -4,9 +4,13 @@
 #include "plugin_helpers.h"
 
 #include "Chimera_classes.hpp"
+#include "Chimera_parameters.hpp"
 #include "Chimera_structs.hpp"
+#include "CoreUObject_classes.hpp"
 #include "Engine_classes.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -31,12 +35,14 @@ static PluginInfo s_pluginInfo = {
 	"RuptureCycleToChat_Plugin",
 	MODLOADER_BUILD_TAG,
 	"OpenAI",
-	"Dedicated-server plugin that broadcasts structured rupture cycle state through in-game chat",
+	"Dedicated-server plugin that responds to rupture cycle chat requests",
 	PLUGIN_INTERFACE_VERSION
 };
 
 namespace
 {
+	using ProcessEventFn = void (*)(const SDK::UObject* context, SDK::UFunction* function, void* parms);
+
 	struct RuptureCycleState final
 	{
 		SDK::EEnviroWave Type = SDK::EEnviroWave::None;
@@ -51,16 +57,11 @@ namespace
 
 	SDK::UWorld* g_chimeraWorld = nullptr;
 	bool g_worldReady = false;
-	bool g_forceBroadcast = false;
-	bool g_waitingForSenderLogged = false;
-	float g_tickAccumulatorSeconds = 0.0f;
-	bool g_joinReannounceActive = false;
-	bool g_joinReannounceFirstBroadcastPending = false;
-	float g_joinReannounceDelayRemainingSeconds = 0.0f;
-	float g_joinReannounceWindowRemainingSeconds = 0.0f;
-	float g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
 	uint64_t g_messageSequence = 0;
-	std::string g_lastBroadcastSignature;
+	HookHandle g_processEventHookHandle = nullptr;
+	ProcessEventFn g_originalProcessEvent = nullptr;
+
+	constexpr const char* kRuptureInfoRequestCommand = "get info arcadia";
 
 	bool ShouldLogVerbose()
 	{
@@ -83,26 +84,6 @@ namespace
 
 		const wchar_t* exeName = filename ? (filename + 1) : path;
 		return _wcsicmp(exeName, L"StarRuptureServerEOS-Win64-Shipping.exe") == 0;
-	}
-
-	float GetPollIntervalSeconds()
-	{
-		return static_cast<float>(RuptureCycleToChatConfig::Config::PollIntervalMs()) / 1000.0f;
-	}
-
-	float GetJoinInitialDelaySeconds()
-	{
-		return static_cast<float>(RuptureCycleToChatConfig::Config::JoinInitialDelayMs()) / 1000.0f;
-	}
-
-	float GetJoinRepeatIntervalSeconds()
-	{
-		return static_cast<float>(RuptureCycleToChatConfig::Config::JoinRepeatIntervalMs()) / 1000.0f;
-	}
-
-	float GetJoinRepeatDurationSeconds()
-	{
-		return static_cast<float>(RuptureCycleToChatConfig::Config::JoinRepeatDurationMs()) / 1000.0f;
 	}
 
 	bool IsChimeraWorldName(const char* worldName)
@@ -132,9 +113,6 @@ namespace
 		if (g_chimeraWorld != world)
 		{
 			g_chimeraWorld = world;
-			g_forceBroadcast = true;
-			g_tickAccumulatorSeconds = 0.0f;
-			g_lastBroadcastSignature.clear();
 			if (ShouldLogVerbose())
 			{
 				LOG_INFO(
@@ -148,7 +126,6 @@ namespace
 		if (!g_worldReady && CaptureRuptureCycleState(world, probeState))
 		{
 			g_worldReady = true;
-			g_forceBroadcast = true;
 			if (ShouldLogVerbose())
 			{
 				LOG_INFO(
@@ -164,94 +141,7 @@ namespace
 	{
 		g_chimeraWorld = nullptr;
 		g_worldReady = false;
-		g_forceBroadcast = false;
-		g_waitingForSenderLogged = false;
-		g_tickAccumulatorSeconds = 0.0f;
-		g_joinReannounceActive = false;
-		g_joinReannounceFirstBroadcastPending = false;
-		g_joinReannounceDelayRemainingSeconds = 0.0f;
-		g_joinReannounceWindowRemainingSeconds = 0.0f;
-		g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
 		g_messageSequence = 0;
-		g_lastBroadcastSignature.clear();
-	}
-
-	void StartJoinReannounceWindow(const char* reason)
-	{
-		if (!RuptureCycleToChatConfig::Config::ReannounceOnPlayerJoin())
-		{
-			return;
-		}
-
-		g_joinReannounceActive = true;
-		g_joinReannounceFirstBroadcastPending = true;
-		g_joinReannounceDelayRemainingSeconds = GetJoinInitialDelaySeconds();
-		g_joinReannounceWindowRemainingSeconds = GetJoinRepeatDurationSeconds();
-		g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
-
-		if (ShouldLogVerbose())
-		{
-			LOG_INFO(
-				"Scheduled join reannounce window via %s (delay=%.3fs interval=%.3fs duration=%.3fs)",
-				reason ? reason : "unknown",
-				g_joinReannounceDelayRemainingSeconds,
-				GetJoinRepeatIntervalSeconds(),
-				g_joinReannounceWindowRemainingSeconds);
-		}
-	}
-
-	void UpdateJoinReannounceState(float deltaSeconds)
-	{
-		if (!g_joinReannounceActive)
-		{
-			return;
-		}
-
-		float safeDeltaSeconds = deltaSeconds;
-		if (safeDeltaSeconds <= 0.0f || safeDeltaSeconds > 5.0f)
-		{
-			safeDeltaSeconds = GetPollIntervalSeconds();
-		}
-
-		if (g_joinReannounceWindowRemainingSeconds > 0.0f)
-		{
-			g_joinReannounceWindowRemainingSeconds -= safeDeltaSeconds;
-		}
-
-		if (g_joinReannounceDelayRemainingSeconds > 0.0f)
-		{
-			g_joinReannounceDelayRemainingSeconds -= safeDeltaSeconds;
-			if (g_joinReannounceDelayRemainingSeconds > 0.0f)
-			{
-				return;
-			}
-
-			g_forceBroadcast = true;
-			g_joinReannounceFirstBroadcastPending = false;
-			g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
-			return;
-		}
-
-		if (g_joinReannounceFirstBroadcastPending)
-		{
-			g_forceBroadcast = true;
-			g_joinReannounceFirstBroadcastPending = false;
-			g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
-			return;
-		}
-
-		if (g_joinReannounceWindowRemainingSeconds <= 0.0f)
-		{
-			g_joinReannounceActive = false;
-			return;
-		}
-
-		g_joinReannounceRepeatAccumulatorSeconds += safeDeltaSeconds;
-		if (g_joinReannounceRepeatAccumulatorSeconds >= GetJoinRepeatIntervalSeconds())
-		{
-			g_forceBroadcast = true;
-			g_joinReannounceRepeatAccumulatorSeconds = 0.0f;
-		}
 	}
 
 
@@ -425,21 +315,40 @@ namespace
 		return true;
 	}
 
-	std::string BuildBroadcastSignature(const RuptureCycleState& state)
-	{
-		std::ostringstream oss;
-		oss
-			<< static_cast<int>(state.Type) << '|'
-			<< static_cast<int>(state.Stage) << '|'
-			<< static_cast<int>(state.PreWaveSubstage) << '|'
-			<< static_cast<int>(state.FadeoutSubstage) << '|'
-			<< static_cast<int>(state.GrowbackSubstage);
-		return oss.str();
-	}
-
 	std::wstring AsciiToWide(const std::string& input)
 	{
 		return std::wstring(input.begin(), input.end());
+	}
+
+	std::string NormalizeChatCommand(const std::string& input)
+	{
+		size_t start = 0;
+		while (start < input.size() && std::isspace(static_cast<unsigned char>(input[start])) != 0)
+		{
+			++start;
+		}
+
+		size_t end = input.size();
+		while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1])) != 0)
+		{
+			--end;
+		}
+
+		std::string normalized = input.substr(start, end - start);
+		std::transform(
+			normalized.begin(),
+			normalized.end(),
+			normalized.begin(),
+			[](unsigned char ch)
+			{
+				return static_cast<char>(std::tolower(ch));
+			});
+		return normalized;
+	}
+
+	bool IsRuptureInfoRequest(const std::string& chatText)
+	{
+		return NormalizeChatCommand(chatText) == kRuptureInfoRequestCommand;
 	}
 
 	std::string BuildChatPayload(const RuptureCycleState& state)
@@ -472,11 +381,10 @@ namespace
 		SDK::ACrPlayerStateBase* sender = senderOverride ? senderOverride : FindChatSender(gameState);
 		if (!sender)
 		{
-			if (ShouldLogVerbose() && !g_waitingForSenderLogged)
+			if (ShouldLogVerbose())
 			{
-				LOG_INFO("Skipping rupture cycle chat broadcast: no player sender available yet");
+				LOG_INFO("Skipping rupture cycle chat response: no player sender available");
 			}
-			g_waitingForSenderLogged = true;
 			return false;
 		}
 
@@ -486,11 +394,10 @@ namespace
 
 		gameState->MulticastClientChatCommit(sender, chatText);
 		++g_messageSequence;
-		g_waitingForSenderLogged = false;
 
 		if (ShouldLogVerbose())
 		{
-			LOG_INFO("Broadcasted rupture cycle chat payload: %s", payload.c_str());
+			LOG_INFO("Broadcasted rupture cycle chat response: %s", payload.c_str());
 		}
 
 		return true;
@@ -504,7 +411,6 @@ namespace
 		}
 
 		g_worldReady = true;
-		g_forceBroadcast = true;
 		if (ShouldLogVerbose())
 		{
 			LOG_INFO("ChimeraMain world marked ready by %s", reason ? reason : "unknown");
@@ -517,9 +423,6 @@ namespace
 		{
 			g_chimeraWorld = world;
 			g_worldReady = false;
-			g_forceBroadcast = true;
-			g_tickAccumulatorSeconds = 0.0f;
-			g_lastBroadcastSignature.clear();
 			if (ShouldLogVerbose())
 			{
 				LOG_INFO("Tracking ChimeraMain world=%p", static_cast<void*>(world));
@@ -547,68 +450,111 @@ namespace
 		MarkWorldReady("ExperienceLoadComplete");
 	}
 
-	void OnPlayerJoined(void* playerController)
+	bool HandleRuptureInfoRequest(SDK::ACrPlayerControllerBase* playerController, const std::string& chatText)
 	{
-		if (RuptureCycleToChatConfig::Config::ReannounceOnPlayerJoin())
+		if (!playerController || !IsRuptureInfoRequest(chatText))
+		{
+			return false;
+		}
+
+		SDK::UWorld* world = SDK::UWorld::GetWorld();
+		if (!world)
 		{
 			if (ShouldLogVerbose())
 			{
-				LOG_INFO("Player joined: scheduling rupture cycle re-broadcast window");
+				LOG_WARN("Ignoring rupture info request: no active world");
 			}
+			return true;
+		}
 
-			TryBootstrapCurrentWorld("PlayerJoined");
-			StartJoinReannounceWindow("PlayerJoined");
+		if (!TryBootstrapCurrentWorld("ChatRequest"))
+		{
+			g_chimeraWorld = world;
+		}
+
+		RuptureCycleState state{};
+		if (!CaptureRuptureCycleState(world, state))
+		{
+			LOG_WARN("Unable to answer rupture info request: rupture state is unavailable");
+			return true;
+		}
+
+		SDK::ACrPlayerStateBase* sender =
+			playerController->PlayerState
+				? static_cast<SDK::ACrPlayerStateBase*>(playerController->PlayerState)
+				: nullptr;
+		if (!BroadcastCycleStateToChat(world, state, sender))
+		{
+			LOG_WARN("Unable to answer rupture info request: chat sender is unavailable");
+		}
+		return true;
+	}
+
+	void Hook_ProcessEvent(const SDK::UObject* context, SDK::UFunction* function, void* parms)
+	{
+		bool suppressOriginal = false;
+		if (context
+			&& function
+			&& parms
+			&& context->IsA(SDK::ACrPlayerControllerBase::StaticClass())
+			&& function->GetName() == "ServerChatCommit")
+		{
+			const auto* chatParms =
+				reinterpret_cast<const SDK::Params::CrPlayerControllerBase_ServerChatCommit*>(parms);
+			suppressOriginal = HandleRuptureInfoRequest(
+				static_cast<SDK::ACrPlayerControllerBase*>(const_cast<SDK::UObject*>(context)),
+				chatParms->Text.ToString());
+		}
+
+		if (!suppressOriginal && g_originalProcessEvent)
+		{
+			g_originalProcessEvent(context, function, parms);
 		}
 	}
 
-	void OnEngineTick(float deltaSeconds)
+	bool InstallProcessEventHook()
 	{
-		if (!g_chimeraWorld || !g_worldReady)
+		if (!g_hooks || !g_hooks->Hooks)
 		{
-			TryBootstrapCurrentWorld("EngineTick");
+			LOG_ERROR("ProcessEvent hook interface is unavailable");
+			return false;
+		}
+		if (g_processEventHookHandle)
+		{
+			return true;
 		}
 
-		if (!g_chimeraWorld || !g_worldReady)
+		const uintptr_t processEventAddress =
+			SDK::InSDKUtils::GetImageBase() + SDK::Offsets::ProcessEvent;
+		g_processEventHookHandle = g_hooks->Hooks->Install(
+			processEventAddress,
+			reinterpret_cast<void*>(&Hook_ProcessEvent),
+			reinterpret_cast<void**>(&g_originalProcessEvent));
+		if (!g_processEventHookHandle)
 		{
+			LOG_ERROR("Failed to install ProcessEvent hook");
+			return false;
+		}
+
+		if (ShouldLogVerbose())
+		{
+			LOG_INFO("Installed ProcessEvent hook at 0x%llX", static_cast<unsigned long long>(processEventAddress));
+		}
+		return true;
+	}
+
+	void RemoveProcessEventHook()
+	{
+		if (!g_processEventHookHandle || !g_hooks || !g_hooks->Hooks)
+		{
+			g_processEventHookHandle = nullptr;
+			g_originalProcessEvent = nullptr;
 			return;
 		}
 
-		UpdateJoinReannounceState(deltaSeconds);
-
-		const float interval = GetPollIntervalSeconds();
-		if (deltaSeconds <= 0.0f || deltaSeconds > 5.0f)
-		{
-			g_tickAccumulatorSeconds = interval;
-		}
-		else
-		{
-			g_tickAccumulatorSeconds += deltaSeconds;
-		}
-
-		if (g_tickAccumulatorSeconds < interval)
-		{
-			return;
-		}
-
-		g_tickAccumulatorSeconds = 0.0f;
-
-		RuptureCycleState state{};
-		if (!CaptureRuptureCycleState(g_chimeraWorld, state))
-		{
-			return;
-		}
-
-		const std::string currentSignature = BuildBroadcastSignature(state);
-		if (!g_forceBroadcast && currentSignature == g_lastBroadcastSignature)
-		{
-			return;
-		}
-
-		if (BroadcastCycleStateToChat(g_chimeraWorld, state))
-		{
-			g_lastBroadcastSignature = currentSignature;
-			g_forceBroadcast = false;
-		}
+		g_hooks->Hooks->Remove(g_processEventHookHandle);
+		g_processEventHookHandle = nullptr;
+		g_originalProcessEvent = nullptr;
 	}
 
 	void OnEngineShutdown()
@@ -653,27 +599,23 @@ __declspec(dllexport) bool PluginInit(IPluginLogger* logger, IPluginConfig* conf
 	}
 
 	hooks->Engine->RegisterOnShutdown(OnEngineShutdown);
-	hooks->Engine->RegisterOnTick(OnEngineTick);
 	hooks->World->RegisterOnAnyWorldBeginPlay(OnAnyWorldBeginPlay);
 	hooks->World->RegisterOnSaveLoaded(OnSaveLoaded);
 	hooks->World->RegisterOnExperienceLoadComplete(OnExperienceLoadComplete);
-	if (hooks->Players)
+	if (!InstallProcessEventHook())
 	{
-		hooks->Players->RegisterOnPlayerJoined(OnPlayerJoined);
+		return false;
 	}
 
-	LOG_INFO("Rupture cycle chat broadcasting is active");
+	LOG_INFO("Rupture cycle chat responder is active");
 	return true;
 }
 
 __declspec(dllexport) void PluginShutdown()
 {
+	RemoveProcessEventHook();
 	if (g_hooks)
 	{
-		if (g_hooks->Players)
-		{
-			g_hooks->Players->UnregisterOnPlayerJoined(OnPlayerJoined);
-		}
 		if (g_hooks->World)
 		{
 			g_hooks->World->UnregisterOnAnyWorldBeginPlay(OnAnyWorldBeginPlay);
@@ -683,7 +625,6 @@ __declspec(dllexport) void PluginShutdown()
 		if (g_hooks->Engine)
 		{
 			g_hooks->Engine->UnregisterOnShutdown(OnEngineShutdown);
-			g_hooks->Engine->UnregisterOnTick(OnEngineTick);
 		}
 	}
 
