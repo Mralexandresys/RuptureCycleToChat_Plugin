@@ -2,16 +2,16 @@
 
 French README: `README.fr.md`
 
-`RuptureCycleToChat_Plugin` is a dedicated-server plugin for StarRupture. It reads the server-side rupture cycle state and broadcasts a compact structured payload through the in-game chat so client-side tools can reconstruct the current cycle.
+`RuptureCycleToChat_Plugin` is a dedicated-server plugin for StarRupture. It reads the server-side rupture cycle state and answers rupture info requests through the in-game chat so client-side tools can reconstruct the current cycle.
 
 The plugin is intended for dedicated servers. It is not needed on standalone clients.
 
 ## Features
 
 - Reads the rupture cycle directly from the server-side `UCrEnviroWaveSubsystem`
-- Broadcasts a compact structured payload through the vanilla game chat
-- Re-announces the current state for players joining after the initial broadcast
-- Works with delayed/repeated join announcements so clients have time to finish loading the HUD
+- Intercepts the client chat command `get info arcadia`
+- Answers with a compact structured payload through the vanilla game chat
+- Reuses an existing `PlayerState` as the chat sender for the response
 
 ## Payload format
 
@@ -29,9 +29,20 @@ Example:
 
 The payload is prefixed with `<Default>` before being sent to the chat system so the message is rendered with a neutral style in the HUD.
 
+## Request/response flow
+
+The plugin does not poll or push rupture updates on its own anymore.
+
+Current flow:
+
+- the client-side consumer sends `get info arcadia` through `ServerChatCommit`
+- the server plugin captures the request via a `ProcessEvent` hook
+- it reads the current rupture state from `UCrEnviroWaveSubsystem`
+- it answers once in chat with the structured payload shown above
+
 ## Project status
 
-This plugin is focused on one responsibility only: bridge the authoritative server rupture state into a transport that existing clients can already receive.
+This plugin is focused on one responsibility only: bridge the authoritative server rupture state into a transport that existing clients can already receive on demand.
 
 It does not expose an HTTP API and does not try to replicate custom state outside the game's built-in chat pipeline.
 
@@ -47,11 +58,6 @@ Enabled=0
 
 [Chat]
 MessagePrefix=[RUPTURE_CYCLE]
-PollIntervalMs=1000
-ReannounceOnPlayerJoin=1
-JoinInitialDelayMs=10000
-JoinRepeatIntervalMs=5000
-JoinRepeatDurationMs=45000
 
 [Diagnostics]
 VerboseLogs=0
@@ -59,12 +65,7 @@ VerboseLogs=0
 
 - `Enabled`: enables or disables the plugin (`1` or `0`)
 - `MessagePrefix`: prefix added to every structured chat payload
-- `PollIntervalMs`: rupture polling interval while `ChimeraMain` is running
-- `ReannounceOnPlayerJoin`: whether the last known rupture state is re-broadcast to joining players
-- `JoinInitialDelayMs`: delay before the first join-triggered announcement
-- `JoinRepeatIntervalMs`: interval between repeated join-triggered announcements
-- `JoinRepeatDurationMs`: total duration of the join reannounce window
-- `VerboseLogs`: enables lifecycle and broadcast logs
+- `VerboseLogs`: enables lifecycle, hook, and response logs
 
 ## Deployment model
 

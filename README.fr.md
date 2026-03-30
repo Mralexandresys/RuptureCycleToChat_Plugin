@@ -2,16 +2,16 @@
 
 English README: `README.md`
 
-`RuptureCycleToChat_Plugin` est un plugin serveur dedie pour StarRupture. Il lit l'etat du cycle de rupture cote serveur et diffuse une charge utile structuree compacte dans le chat du jeu afin que des outils cote client puissent reconstruire le cycle en cours.
+`RuptureCycleToChat_Plugin` est un plugin serveur dedie pour StarRupture. Il lit l'etat du cycle de rupture cote serveur et repond aux requetes d'info rupture via le chat du jeu afin que des outils cote client puissent reconstruire le cycle en cours.
 
 Le plugin est destine aux serveurs dedies. Il n'est pas necessaire sur un client standalone.
 
 ## Fonctionnalites
 
 - lit le cycle de rupture directement depuis `UCrEnviroWaveSubsystem` cote serveur
-- diffuse une charge utile compacte dans le chat natif du jeu
-- renvoie l'etat courant aux joueurs qui rejoignent apres la premiere diffusion
-- gere une fenetre de reannonce differee pour laisser le temps au HUD client de charger
+- intercepte la commande de chat client `get info arcadia`
+- repond avec une charge utile compacte dans le chat natif du jeu
+- reutilise un `PlayerState` existant comme emetteur de la reponse
 
 ## Format du payload
 
@@ -29,9 +29,20 @@ Exemple :
 
 Le payload est prefixe par `<Default>` avant l'envoi dans le systeme de chat pour forcer un style neutre a l'affichage.
 
+## Flux requete/reponse
+
+Le plugin ne fait plus de polling ni de diffusion automatique des mises a jour de rupture.
+
+Flux actuel :
+
+- le consommateur cote client envoie `get info arcadia` via `ServerChatCommit`
+- le plugin serveur capture la requete via un hook `ProcessEvent`
+- il lit l'etat courant depuis `UCrEnviroWaveSubsystem`
+- il repond une seule fois dans le chat avec le payload structure ci-dessus
+
 ## Etat du projet
 
-Ce plugin a une responsabilite unique : exposer la verite serveur du cycle de rupture via un transport deja recu par les clients.
+Ce plugin a une responsabilite unique : exposer a la demande la verite serveur du cycle de rupture via un transport deja recu par les clients.
 
 Il n'expose pas d'API HTTP et n'essaie pas d'ajouter un protocole reseau custom hors du pipeline natif du chat.
 
@@ -47,11 +58,6 @@ Enabled=0
 
 [Chat]
 MessagePrefix=[RUPTURE_CYCLE]
-PollIntervalMs=1000
-ReannounceOnPlayerJoin=1
-JoinInitialDelayMs=10000
-JoinRepeatIntervalMs=5000
-JoinRepeatDurationMs=45000
 
 [Diagnostics]
 VerboseLogs=0
@@ -59,12 +65,7 @@ VerboseLogs=0
 
 - `Enabled` : active ou desactive le plugin (`1` ou `0`)
 - `MessagePrefix` : prefixe ajoute a chaque payload structure
-- `PollIntervalMs` : intervalle de polling de la rupture pendant `ChimeraMain`
-- `ReannounceOnPlayerJoin` : rediffuse ou non le dernier etat connu aux joueurs qui rejoignent
-- `JoinInitialDelayMs` : delai avant la premiere annonce declenchee par une connexion
-- `JoinRepeatIntervalMs` : intervalle entre les annonces repetees declenchees par une connexion
-- `JoinRepeatDurationMs` : duree totale de la fenetre de reannonce apres connexion
-- `VerboseLogs` : active les logs detailles de cycle de vie et de diffusion
+- `VerboseLogs` : active les logs detailles de cycle de vie, de hook et de reponse
 
 ## Mode de deploiement
 
