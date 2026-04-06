@@ -92,8 +92,33 @@ The payload is intentionally minimal. If you change it, update the client parser
 3. Include `README.md`, `README.fr.md`, `DEVELOPERS.md`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 4. Optionally include a sample `Plugins/config/RuptureCycleToChat_Plugin.ini`.
 
+## GitHub Actions release
+
+`RuptureCycleToChat_Plugin` also ships a manual GitHub Actions release workflow.
+
+1. Open **Actions** in the `RuptureCycleToChat_Plugin` repository.
+2. Run the `Release` workflow.
+3. Provide `plugin_version` such as `v0.2`.
+4. Optionally provide `build_author`. If left empty, the workflow uses the GitHub user who started it.
+5. Choose whether the GitHub release should be created as a draft.
+
+The workflow:
+
+1. fetches the latest published release tag from `AlienXAXS/StarRupture-ModLoader`
+2. checks out that modloader release
+3. checks out `RuptureCycleToChat_Plugin` into the expected `StarRupture-ModLoader/RuptureCycleToChat_Plugin` path
+4. builds the plugin against that modloader release
+5. creates a plugin tag in the format `ML-YYYY.MM.DD-HHMMSS-vX.Y`
+6. publishes a GitHub release in the plugin repository
+
 ## Release identifier
 
-`plugin.cpp` exports `MODLOADER_BUILD_TAG`. For tagged builds, define the macro at compile time so the loader exposes the correct version string.
+`plugin.cpp` exports `MODLOADER_BUILD_TAG` and embeds the plugin author in `PluginInfo.author`. For tagged builds, define the build tag at compile time so the loader exposes the correct version string. If needed, override the embedded author the same way.
 
-If the macro is not set, release builds fall back to `"dev"`.
+Recommended helper-script usage:
+
+```bash
+../build_server.sh release --build-tag "ML-2026.04.04-214044-v0.2" --build-author "Mralexandresys"
+```
+
+If the tag macro is not set, builds fall back to `"dev"`. If the author macro is not set, builds fall back to `"Mralexandresys"`.

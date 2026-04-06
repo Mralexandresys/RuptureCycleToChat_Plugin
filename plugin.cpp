@@ -32,10 +32,14 @@ IPluginHooks* GetHooks() { return g_hooks; }
 #define MODLOADER_BUILD_TAG "dev"
 #endif
 
+#ifndef MODLOADER_BUILD_AUTHOR
+#define MODLOADER_BUILD_AUTHOR "Mralexandresys"
+#endif
+
 static PluginInfo s_pluginInfo = {
 	"RuptureCycleToChat_Plugin",
 	MODLOADER_BUILD_TAG,
-	"OpenAI",
+	MODLOADER_BUILD_AUTHOR,
 	"Dedicated-server plugin that responds to rupture cycle chat requests",
 	PLUGIN_INTERFACE_VERSION
 };
