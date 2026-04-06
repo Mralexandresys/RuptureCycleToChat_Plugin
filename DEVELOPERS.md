@@ -82,7 +82,7 @@ The payload is intentionally minimal. If you change it, update the client parser
 
 - the plugin may load after some normal world init callbacks were already missed; keep the late bootstrap path from current world / tick / player join
 - chat broadcast needs a valid `PlayerState` sender; queue and retry if no sender is available yet
-- do not broadcast only on `PostLogin`; keep the delayed join reannounce window so the client HUD can finish loading
+- the current retry model is request-scoped, not periodic broadcast: flush pending replies from world-ready, tick, and player-join paths
 - chat rendering uses rich text; keep the `<Default>` prefix on plugin messages unless a better neutral style tag is confirmed
 
 ## Packaging a release

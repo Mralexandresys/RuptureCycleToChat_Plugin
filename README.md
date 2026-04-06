@@ -12,6 +12,7 @@ The plugin is intended for dedicated servers. It is not needed on standalone cli
 - Intercepts the client chat command `get info arcadia`
 - Answers with a compact structured payload through the vanilla game chat
 - Reuses an existing `PlayerState` as the chat sender for the response
+- Queues and retries a response briefly if no valid chat sender exists yet
 
 ## Payload format
 
@@ -39,6 +40,7 @@ Current flow:
 - the server plugin captures the request via a `ProcessEvent` hook
 - it reads the current rupture state from `UCrEnviroWaveSubsystem`
 - it answers once in chat with the structured payload shown above
+- if no valid `PlayerState` sender exists yet, it queues the response and retries from world-ready, tick, and player-join paths
 
 ## Project status
 

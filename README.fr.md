@@ -12,6 +12,7 @@ Le plugin est destine aux serveurs dedies. Il n'est pas necessaire sur un client
 - intercepte la commande de chat client `get info arcadia`
 - repond avec une charge utile compacte dans le chat natif du jeu
 - reutilise un `PlayerState` existant comme emetteur de la reponse
+- met en file puis retente brievement la reponse si aucun sender de chat valide n'est encore disponible
 
 ## Format du payload
 
@@ -39,6 +40,7 @@ Flux actuel :
 - le plugin serveur capture la requete via un hook `ProcessEvent`
 - il lit l'etat courant depuis `UCrEnviroWaveSubsystem`
 - il repond une seule fois dans le chat avec le payload structure ci-dessus
+- si aucun `PlayerState` valide n'est encore disponible, il met la reponse en file et retente depuis les chemins world-ready, tick et player join
 
 ## Etat du projet
 

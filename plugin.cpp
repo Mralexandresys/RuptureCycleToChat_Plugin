@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -54,14 +55,24 @@ namespace
 	};
 
 	bool CaptureRuptureCycleState(SDK::UWorld* world, RuptureCycleState& outState);
+	bool TryFlushPendingRuptureInfoResponse(
+		SDK::UWorld* world,
+		const char* reason,
+		SDK::ACrPlayerStateBase* senderOverride = nullptr);
 
 	SDK::UWorld* g_chimeraWorld = nullptr;
 	bool g_worldReady = false;
 	uint64_t g_messageSequence = 0;
+	bool g_pendingRuptureInfoResponse = false;
+	int64_t g_pendingRuptureInfoQueuedAtUnixMs = 0;
+	int64_t g_pendingRuptureInfoLastAttemptAtUnixMs = 0;
+	int g_pendingRuptureInfoAttemptCount = 0;
 	HookHandle g_processEventHookHandle = nullptr;
 	ProcessEventFn g_originalProcessEvent = nullptr;
 
 	constexpr const char* kRuptureInfoRequestCommand = "get info arcadia";
+	constexpr int64_t kPendingRuptureInfoRetryMs = 1000;
+	constexpr int64_t kPendingRuptureInfoTimeoutMs = 45000;
 
 	bool ShouldLogVerbose()
 	{
@@ -142,6 +153,16 @@ namespace
 		g_chimeraWorld = nullptr;
 		g_worldReady = false;
 		g_messageSequence = 0;
+		g_pendingRuptureInfoResponse = false;
+		g_pendingRuptureInfoQueuedAtUnixMs = 0;
+		g_pendingRuptureInfoLastAttemptAtUnixMs = 0;
+		g_pendingRuptureInfoAttemptCount = 0;
+	}
+
+	int64_t GetCurrentUnixTimeMilliseconds()
+	{
+		using namespace std::chrono;
+		return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 	}
 
 
@@ -245,6 +266,23 @@ namespace
 		return "None";
 	}
 
+	bool TryIsObjectOfClass(SDK::UObject* object, SDK::UClass* expectedClass)
+	{
+		if (!object || !expectedClass)
+		{
+			return false;
+		}
+
+		__try
+		{
+			return object->IsA(expectedClass);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
 	template <typename TSubsystem>
 	TSubsystem* TryGetWorldSubsystem(SDK::UWorld* world, SDK::UClass* subsystemClass)
 	{
@@ -253,8 +291,13 @@ namespace
 			return nullptr;
 		}
 
-		return static_cast<TSubsystem*>(
-			SDK::USubsystemBlueprintLibrary::GetWorldSubsystem(world, subsystemClass));
+		auto* subsystem = SDK::USubsystemBlueprintLibrary::GetWorldSubsystem(world, subsystemClass);
+		if (!TryIsObjectOfClass(subsystem, subsystemClass))
+		{
+			return nullptr;
+		}
+
+		return static_cast<TSubsystem*>(subsystem);
 	}
 
 	SDK::ACrGameStateBase* TryGetGameState(SDK::UWorld* world)
@@ -263,8 +306,19 @@ namespace
 		{
 			return nullptr;
 		}
+		if (!TryIsObjectOfClass(static_cast<SDK::UObject*>(world), SDK::UWorld::StaticClass()))
+		{
+			return nullptr;
+		}
 
 		SDK::AGameStateBase* gameStateBase = SDK::UGameplayStatics::GetGameState(world);
+		if (!TryIsObjectOfClass(
+				static_cast<SDK::UObject*>(gameStateBase),
+				SDK::ACrGameStateBase::StaticClass()))
+		{
+			return nullptr;
+		}
+
 		return static_cast<SDK::ACrGameStateBase*>(gameStateBase);
 	}
 
@@ -278,7 +332,9 @@ namespace
 		for (int index = 0; index < gameState->PlayerArray.Num(); ++index)
 		{
 			SDK::APlayerState* playerState = gameState->PlayerArray[index];
-			if (playerState)
+			if (TryIsObjectOfClass(
+					static_cast<SDK::UObject*>(playerState),
+					SDK::ACrPlayerStateBase::StaticClass()))
 			{
 				return static_cast<SDK::ACrPlayerStateBase*>(playerState);
 			}
@@ -403,6 +459,95 @@ namespace
 		return true;
 	}
 
+	void QueuePendingRuptureInfoResponse(const char* reason)
+	{
+		const int64_t nowUnixMs = GetCurrentUnixTimeMilliseconds();
+		if (!g_pendingRuptureInfoResponse)
+		{
+			g_pendingRuptureInfoQueuedAtUnixMs = nowUnixMs;
+			g_pendingRuptureInfoLastAttemptAtUnixMs = 0;
+			g_pendingRuptureInfoAttemptCount = 0;
+		}
+
+		g_pendingRuptureInfoResponse = true;
+		if (ShouldLogVerbose())
+		{
+			LOG_INFO(
+				"Queued rupture info response pending a valid chat sender via %s",
+				reason ? reason : "unknown");
+		}
+	}
+
+	void ClearPendingRuptureInfoResponse()
+	{
+		g_pendingRuptureInfoResponse = false;
+		g_pendingRuptureInfoQueuedAtUnixMs = 0;
+		g_pendingRuptureInfoLastAttemptAtUnixMs = 0;
+		g_pendingRuptureInfoAttemptCount = 0;
+	}
+
+	bool TryFlushPendingRuptureInfoResponse(
+		SDK::UWorld* world,
+		const char* reason,
+		SDK::ACrPlayerStateBase* senderOverride)
+	{
+		if (!g_pendingRuptureInfoResponse)
+		{
+			return false;
+		}
+
+		if (!world)
+		{
+			TryBootstrapCurrentWorld(reason);
+			world = g_chimeraWorld;
+		}
+		if (!world)
+		{
+			return false;
+		}
+
+		const int64_t nowUnixMs = GetCurrentUnixTimeMilliseconds();
+		if (g_pendingRuptureInfoQueuedAtUnixMs > 0
+			&& nowUnixMs - g_pendingRuptureInfoQueuedAtUnixMs > kPendingRuptureInfoTimeoutMs)
+		{
+			LOG_WARN(
+				"Dropping pending rupture info response after %lld ms without a valid chat sender",
+				static_cast<long long>(nowUnixMs - g_pendingRuptureInfoQueuedAtUnixMs));
+			ClearPendingRuptureInfoResponse();
+			return false;
+		}
+
+		if (!senderOverride
+			&& g_pendingRuptureInfoLastAttemptAtUnixMs > 0
+			&& nowUnixMs - g_pendingRuptureInfoLastAttemptAtUnixMs < kPendingRuptureInfoRetryMs)
+		{
+			return false;
+		}
+
+		RuptureCycleState state{};
+		if (!CaptureRuptureCycleState(world, state))
+		{
+			return false;
+		}
+
+		if (BroadcastCycleStateToChat(world, state, senderOverride))
+		{
+			ClearPendingRuptureInfoResponse();
+			return true;
+		}
+
+		g_pendingRuptureInfoLastAttemptAtUnixMs = nowUnixMs;
+		++g_pendingRuptureInfoAttemptCount;
+		if (ShouldLogVerbose())
+		{
+			LOG_INFO(
+				"Pending rupture info response still waiting for sender (%s, attempt=%d)",
+				reason ? reason : "unknown",
+				g_pendingRuptureInfoAttemptCount);
+		}
+		return false;
+	}
+
 	void MarkWorldReady(const char* reason)
 	{
 		if (!g_chimeraWorld)
@@ -415,6 +560,13 @@ namespace
 		{
 			LOG_INFO("ChimeraMain world marked ready by %s", reason ? reason : "unknown");
 		}
+		TryFlushPendingRuptureInfoResponse(g_chimeraWorld, reason);
+	}
+
+	void OnEngineTick(float deltaSeconds)
+	{
+		(void)deltaSeconds;
+		TryFlushPendingRuptureInfoResponse(g_chimeraWorld, "EngineTick");
 	}
 
 	void OnAnyWorldBeginPlay(SDK::UWorld* world, const char* worldName)
@@ -450,6 +602,35 @@ namespace
 		MarkWorldReady("ExperienceLoadComplete");
 	}
 
+	void OnPlayerJoined(void* playerController)
+	{
+		if (!playerController)
+		{
+			return;
+		}
+		if (!TryIsObjectOfClass(
+				static_cast<SDK::UObject*>(static_cast<SDK::APlayerController*>(playerController)),
+				SDK::ACrPlayerControllerBase::StaticClass()))
+		{
+			if (ShouldLogVerbose())
+			{
+				LOG_WARN("Ignoring PlayerJoined callback with unexpected controller type");
+			}
+			return;
+		}
+
+		SDK::ACrPlayerControllerBase* crPlayerController =
+			static_cast<SDK::ACrPlayerControllerBase*>(playerController);
+		SDK::ACrPlayerStateBase* sender =
+			crPlayerController->PlayerState
+				&& TryIsObjectOfClass(
+					static_cast<SDK::UObject*>(crPlayerController->PlayerState),
+					SDK::ACrPlayerStateBase::StaticClass())
+				? static_cast<SDK::ACrPlayerStateBase*>(crPlayerController->PlayerState)
+				: nullptr;
+		TryFlushPendingRuptureInfoResponse(g_chimeraWorld, "PlayerJoined", sender);
+	}
+
 	bool HandleRuptureInfoRequest(SDK::ACrPlayerControllerBase* playerController, const std::string& chatText)
 	{
 		if (!playerController || !IsRuptureInfoRequest(chatText))
@@ -481,11 +662,15 @@ namespace
 
 		SDK::ACrPlayerStateBase* sender =
 			playerController->PlayerState
+				&& TryIsObjectOfClass(
+					static_cast<SDK::UObject*>(playerController->PlayerState),
+					SDK::ACrPlayerStateBase::StaticClass())
 				? static_cast<SDK::ACrPlayerStateBase*>(playerController->PlayerState)
 				: nullptr;
 		if (!BroadcastCycleStateToChat(world, state, sender))
 		{
-			LOG_WARN("Unable to answer rupture info request: chat sender is unavailable");
+			QueuePendingRuptureInfoResponse("ChatRequest");
+			LOG_WARN("Chat sender unavailable; queued rupture info response for retry");
 		}
 		return true;
 	}
@@ -599,9 +784,14 @@ __declspec(dllexport) bool PluginInit(IPluginLogger* logger, IPluginConfig* conf
 	}
 
 	hooks->Engine->RegisterOnShutdown(OnEngineShutdown);
+	hooks->Engine->RegisterOnTick(OnEngineTick);
 	hooks->World->RegisterOnAnyWorldBeginPlay(OnAnyWorldBeginPlay);
 	hooks->World->RegisterOnSaveLoaded(OnSaveLoaded);
 	hooks->World->RegisterOnExperienceLoadComplete(OnExperienceLoadComplete);
+	if (hooks->Players)
+	{
+		hooks->Players->RegisterOnPlayerJoined(OnPlayerJoined);
+	}
 	if (!InstallProcessEventHook())
 	{
 		return false;
@@ -622,9 +812,14 @@ __declspec(dllexport) void PluginShutdown()
 			g_hooks->World->UnregisterOnSaveLoaded(OnSaveLoaded);
 			g_hooks->World->UnregisterOnExperienceLoadComplete(OnExperienceLoadComplete);
 		}
+		if (g_hooks->Players)
+		{
+			g_hooks->Players->UnregisterOnPlayerJoined(OnPlayerJoined);
+		}
 		if (g_hooks->Engine)
 		{
 			g_hooks->Engine->UnregisterOnShutdown(OnEngineShutdown);
+			g_hooks->Engine->UnregisterOnTick(OnEngineTick);
 		}
 	}
 
