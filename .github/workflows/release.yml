@@ -146,10 +146,12 @@ jobs:
           $stageRoot = Join-Path $packageRoot "RuptureCycleToChat_Plugin"
           $pluginsDir = Join-Path $stageRoot "Plugins"
 
+          if (Test-Path $stageRoot) {
+            Remove-Item $stageRoot -Recurse -Force
+          }
           New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
 
           Copy-Item (Join-Path $repoRoot "build\Server Release\Plugins\RuptureCycleToChat_Plugin.dll") (Join-Path $pluginsDir "RuptureCycleToChat_Plugin.dll") -Force
-          Copy-Item "README.md", "README.fr.md", "DEVELOPERS.md", "LICENSE", "THIRD_PARTY_NOTICES.md" $stageRoot -Force
 
           $zipPath = Join-Path $env:GITHUB_WORKSPACE "RuptureCycleToChat_Plugin-$tag.zip"
           if (Test-Path $zipPath) {
